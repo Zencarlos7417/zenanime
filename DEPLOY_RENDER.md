@@ -27,7 +27,7 @@ git push -u origin main
 1. Entra en [dashboard.render.com](https://dashboard.render.com/) (inicia sesión con tu cuenta de GitHub).
 2. Puedes hacerlo de dos formas:
    - **Con Blueprint (automático con `render.yaml`):** **New + → Blueprint** → selecciona tu repositorio `zenanime`.
-   - **Manual:** **New + → Web Service** → selecciona tu repositorio `zenanime`, plan **Free**, Build Command `npm ci && npm run build`, Start Command `npm start`.
+   - **Manual:** **New + → Web Service** → selecciona tu repositorio `zenanime`, plan **Free**, Build Command `npm ci --include=dev && npm run build`, Start Command `npm start`.
 3. En **Environment Variables** configura estas variables:
    - `NODE_ENV` = `production`
    - `HOST` = `0.0.0.0`
