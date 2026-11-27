@@ -1,0 +1,19 @@
+{
+  "name": "zenanime-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "@huggingface/hub": "^2.18.0",
+    "@libsql/client": "^0.18.0",
+    "better-sqlite3": "^12.4.0",
+    "express": "^5.1.0",
+    "ffmpeg-static": "^5.3.0",
+    "ffprobe-static": "^3.1.0",
+    "multer": "^2.1.0"
+  }
+}

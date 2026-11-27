@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: zenanime
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/anime
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: ZEN_DATA_DIR
+        value: /tmp/zenanime/data
+      - key: ZEN_UPLOAD_DIR
+        value: /tmp/zenanime/uploads
+      - key: ZEN_ADMIN_PASSWORD
+        sync: false
+      - key: ZEN_SESSION_SECRET
+        generateValue: true
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: HF_DATASET_REPO
+        sync: false
+      - key: HF_TOKEN
+        sync: false

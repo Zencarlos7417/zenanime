@@ -1,0 +1,97 @@
+// The first three positions resume locally rendered 24-second demo films.
+export const catalog = [
+  {
+    key: "hero",
+    title: "Rōnin del Eclipse",
+    original: "蝕の浪人",
+    year: 2026,
+    genres: ["Acción", "Fantasía"],
+    status: "En emisión",
+    color: "#bd393e",
+    featured: 1,
+    synopsis:
+      "Cuando el sol desaparece sobre un Japón olvidado, un rōnin sin maestro emprende un viaje para romper la maldición del eclipse.",
+    episodes: [
+      ["El último atardecer", "hero"],
+      ["Al otro lado del torii", "hero-2"],
+    ],
+  },
+  {
+    key: "neon",
+    title: "Ciudad Neón",
+    original: "ネオンの街",
+    year: 2025,
+    genres: ["Ciencia ficción", "Acción"],
+    status: "Finalizado",
+    color: "#287fa9",
+    featured: 2,
+    synopsis:
+      "Una mensajera descubre una señal que late bajo las calles de una metrópolis insomne. Cada entrega la acerca al origen de la ciudad.",
+    episodes: [["Señal perdida", "neon"]],
+  },
+  {
+    key: "jardin",
+    title: "Jardín de los espíritus",
+    original: "精霊の庭",
+    year: 2026,
+    genres: ["Fantasía", "Aventura"],
+    status: "En emisión",
+    color: "#378064",
+    featured: 3,
+    synopsis:
+      "Tras la última lluvia, Hana encuentra un sendero que solo aparece al alba. Al cruzarlo, se convierte en la guardiana de un bosque que recuerda.",
+    episodes: [["El bosque despierta", "jardin"]],
+  },
+  {
+    key: "orbita",
+    title: "Órbita Cero",
+    original: "ゼロ軌道",
+    year: 2025,
+    genres: ["Ciencia ficción", "Aventura"],
+    status: "En emisión",
+    color: "#456dac",
+    featured: 4,
+    synopsis:
+      "A la deriva sobre un planeta azul, una aprendiz de piloto capta una transmisión procedente de una estación que desapareció hace años.",
+    episodes: [["La primera transmisión", "orbita"]],
+  },
+  {
+    key: "lluvia",
+    title: "Lluvia de verano",
+    original: "夏の雨",
+    year: 2024,
+    genres: ["Drama", "Romance"],
+    status: "Finalizado",
+    color: "#c47859",
+    featured: 0,
+    synopsis:
+      "En el último verano antes de graduarse, dos vecinos se encuentran cada tarde en el andén de una pequeña estación costera.",
+    episodes: [["Bajo el mismo cielo", "lluvia"]],
+  },
+  {
+    key: "mar",
+    title: "Mar de estrellas",
+    original: "星の海",
+    year: 2025,
+    genres: ["Aventura", "Fantasía"],
+    status: "Finalizado",
+    color: "#4a79bd",
+    featured: 0,
+    synopsis:
+      "Una joven cartógrafa zarpa con un mapa incompleto para encontrar el lugar donde las estrellas se reflejan incluso durante el día.",
+    episodes: [["La carta celeste", "mar"]],
+  },
+  {
+    key: "invocacion",
+    title: "La última invocación",
+    original: "最後の召喚",
+    year: 2026,
+    genres: ["Fantasía", "Acción"],
+    status: "En emisión",
+    color: "#ad7533",
+    featured: 0,
+    synopsis:
+      "Una aprendiz de maga hereda la última chispa de un antiguo hechizo. Mantenerla encendida exige descubrir quién la dejó atrás.",
+    episodes: [["Una chispa en la bruma", "invocacion"]],
+  },
+];
