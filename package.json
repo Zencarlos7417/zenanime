@@ -13,7 +13,8 @@
     "test": "node --test server/test/library.test.js",
     "dev": "concurrently -k -n API,WEB \"npm run dev -w server\" \"npm run dev -w client\"",
     "build": "npm run build -w client",
-    "start": "npm run start -w server"
+    "start": "npm run start -w server",
+    "studio-nube": "node --env-file=.env.nube server/src/index.js"
   },
   "devDependencies": {
     "concurrently": "^9.2.0"

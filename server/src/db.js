@@ -92,6 +92,18 @@ async function init() {
       number INTEGER NOT NULL CHECK (number > 0), title TEXT NOT NULL, file TEXT NOT NULL,
       demo INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, UNIQUE(anime_id, number)
     )`,
+    `CREATE TABLE IF NOT EXISTS audio_tracks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+      idx INTEGER NOT NULL, lang TEXT NOT NULL DEFAULT '', title TEXT NOT NULL,
+      file TEXT NOT NULL DEFAULT '', is_primary INTEGER NOT NULL DEFAULT 0
+    )`,
+    `CREATE TABLE IF NOT EXISTS subtitles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+      idx INTEGER NOT NULL, lang TEXT NOT NULL DEFAULT '', title TEXT NOT NULL,
+      file TEXT NOT NULL
+    )`,
   ]);
 
   if (client) {
@@ -177,16 +189,39 @@ async function init() {
 
 await init();
 
+function groupByEpisode(rows) {
+  const map = new Map();
+  for (const row of rows) {
+    if (!map.has(row.episode_id)) map.set(row.episode_id, []);
+    map.get(row.episode_id).push(row);
+  }
+  return map;
+}
+
 export async function listAnime() {
-  const rows = await queryAll(
-    "SELECT id,anime_id,number,title,demo,created FROM episodes ORDER BY number,id",
-  );
+  const [rows, audioRows, subRows, items] = await Promise.all([
+    queryAll(
+      "SELECT id,anime_id,number,title,demo,created FROM episodes ORDER BY number,id",
+    ),
+    queryAll(
+      "SELECT id,episode_id,idx,lang,title,is_primary FROM audio_tracks ORDER BY idx,id",
+    ),
+    queryAll(
+      "SELECT id,episode_id,idx,lang,title FROM subtitles ORDER BY idx,id",
+    ),
+    queryAll("SELECT * FROM anime ORDER BY id"),
+  ]);
+  const audioByEp = groupByEpisode(audioRows);
+  const subsByEp = groupByEpisode(subRows);
   const groups = new Map();
   for (const ep of rows) {
     if (!groups.has(ep.anime_id)) groups.set(ep.anime_id, []);
-    groups.get(ep.anime_id).push(ep);
+    groups.get(ep.anime_id).push({
+      ...ep,
+      audioTracks: audioByEp.get(ep.id) || [],
+      subtitles: subsByEp.get(ep.id) || [],
+    });
   }
-  const items = await queryAll("SELECT * FROM anime ORDER BY id");
   return items.map((a) => ({
     ...a,
     genres: JSON.parse(a.genres),

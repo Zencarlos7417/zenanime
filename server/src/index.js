@@ -5,7 +5,7 @@ import multer from "multer";
 import { images, clientDir } from "./paths.js";
 import { authRouter, serverHost } from "./auth.js";
 import { library } from "./library.js";
-import { streamEpisode } from "./stream.js";
+import { streamAudioTrack, streamEpisode, streamSubtitle } from "./stream.js";
 import { discard } from "./files.js";
 import { serveHfImage, useHfStorage } from "./storage.js";
 const app = express();
@@ -33,6 +33,8 @@ if (useHfStorage) {
   );
 }
 app.get("/api/stream/:episodeId", streamEpisode);
+app.get("/api/audio/:trackId", streamAudioTrack);
+app.get("/api/subtitles/:subId", streamSubtitle);
 app.use("/api/auth", authRouter);
 app.use("/api", library);
 app.use("/api", (_req, res) =>

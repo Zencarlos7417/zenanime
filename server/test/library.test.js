@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ffmpegPath from "ffmpeg-static";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const sourceVideo = await readFile(
@@ -408,4 +410,155 @@ test("adaptador libsql (Turso) conserva catálogo, creación y borrado en cascad
   assert.equal((await (await fetch(url + "/api/anime")).json()).length, 7);
   assert.deepEqual(await readdir(path.join(destinations, "images")), []);
   assert.deepEqual(await readdir(path.join(destinations, "videos")), []);
+});
+
+test("extracción de múltiples pistas de audio, subtítulos VTT y limpieza", async (t) => {
+  const temporary = await mkdtemp(path.join(os.tmpdir(), "zenanime-tracks-"));
+  const destinations = path.join(temporary, "uploads");
+  const srtPath = path.join(temporary, "sub.srt");
+  const mkvPath = path.join(temporary, "multi.mkv");
+  await writeFile(
+    srtPath,
+    "1\n00:00:00,000 --> 00:00:01,000\nHola ZenAnime\n",
+    "utf8",
+  );
+  execFileSync(process.env.FFMPEG_PATH || ffmpegPath, [
+    "-nostdin",
+    "-v",
+    "error",
+    "-y",
+    "-f",
+    "lavfi",
+    "-i",
+    "color=c=black:s=160x90:d=1",
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=440:duration=1",
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=660:duration=1",
+    "-i",
+    srtPath,
+    "-map",
+    "0:v",
+    "-map",
+    "1:a",
+    "-map",
+    "2:a",
+    "-map",
+    "3:s",
+    "-metadata:s:a:0",
+    "language=eng",
+    "-metadata:s:a:0",
+    "title=Audio English",
+    "-metadata:s:a:1",
+    "language=jpn",
+    "-metadata:s:a:1",
+    "title=Audio Japonés",
+    "-metadata:s:s:0",
+    "language=spa",
+    "-metadata:s:s:0",
+    "title=Sub Español",
+    "-c:v",
+    "libx264",
+    "-c:a",
+    "aac",
+    "-c:s",
+    "srt",
+    mkvPath,
+  ]);
+  const mkvBytes = await readFile(mkvPath);
+
+  const child = spawn(process.execPath, ["server/src/index.js"], {
+    cwd: root,
+    env: {
+      ...process.env,
+      PORT: "0",
+      ZEN_DATA_DIR: path.join(temporary, "data"),
+      ZEN_UPLOAD_DIR: destinations,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const url = await new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("El servidor no respondió.")),
+      12000,
+    );
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error("Salida del servidor: " + code));
+    });
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.stdout.on("data", (chunk) => {
+      const address = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+      if (address) {
+        clearTimeout(timer);
+        resolve(address);
+      }
+    });
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill();
+      await exited;
+    }
+    await rm(temporary, { recursive: true, force: true });
+  });
+
+  const created = await fetch(url + "/api/anime", {
+    method: "POST",
+    body: animeForm(),
+  });
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+
+  const form = new FormData();
+  form.set("title", "Episodio multi-pista");
+  form.set("number", "1");
+  form.set("video", new Blob([mkvBytes]), "multi.mkv");
+  const epRes = await fetch(url + "/api/anime/" + id + "/episodes", {
+    method: "POST",
+    body: form,
+  });
+  assert.equal(epRes.status, 201);
+
+  const catalog = await (await fetch(url + "/api/anime")).json();
+  const ep = catalog.find((a) => a.id === id).episodes[0];
+  assert.equal(ep.audioTracks.length, 2);
+  assert.equal(ep.audioTracks[0].title, "Audio English");
+  assert.equal(ep.audioTracks[0].is_primary, 1);
+  assert.equal(ep.audioTracks[1].title, "Audio Japonés");
+  assert.equal(ep.audioTracks[1].lang, "ja");
+  assert.equal(ep.audioTracks[1].is_primary, 0);
+  assert.equal(ep.subtitles.length, 1);
+  assert.equal(ep.subtitles[0].title, "Sub Español");
+  assert.equal(ep.subtitles[0].lang, "es");
+
+  const audioRes = await fetch(url + "/api/audio/" + ep.audioTracks[1].id, {
+    headers: { range: "bytes=0-15" },
+  });
+  assert.equal(audioRes.status, 206);
+  assert.equal(audioRes.headers.get("accept-ranges"), "bytes");
+
+  const subRes = await fetch(url + "/api/subtitles/" + ep.subtitles[0].id);
+  assert.equal(subRes.status, 200);
+  assert.match(subRes.headers.get("content-type"), /^text\/vtt/i);
+  const vtt = await subRes.text();
+  assert.match(vtt, /WEBVTT/);
+  assert.match(vtt, /Hola ZenAnime/);
+
+  assert.equal(
+    (await fetch(url + "/api/anime/" + id, { method: "DELETE" })).status,
+    204,
+  );
+  assert.deepEqual(await readdir(path.join(destinations, "images")), []);
+  assert.deepEqual(await readdir(path.join(destinations, "videos")), []);
+  assert.deepEqual(await readdir(path.join(destinations, "audio")), []);
+  assert.deepEqual(await readdir(path.join(destinations, "subtitles")), []);
 });

@@ -11,6 +11,8 @@ export const uploads = path.resolve(
 );
 export const images = path.join(uploads, "images");
 export const videos = path.join(uploads, "videos");
+export const audioDir = path.join(uploads, "audio");
+export const subtitlesDir = path.join(uploads, "subtitles");
 export const samples = path.join(serverDir, "seed/media");
-for (const dir of [dataDir, images, videos])
+for (const dir of [dataDir, images, videos, audioDir, subtitlesDir])
   fs.mkdirSync(dir, { recursive: true });

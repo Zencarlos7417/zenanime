@@ -52,7 +52,8 @@
   flex: 1;
 }
 .select-wrap select,
-.speed select {
+.speed select,
+.track-select select {
   appearance: none;
   background: transparent;
   outline: none;
@@ -64,7 +65,8 @@
   min-width: 135px;
 }
 .select-wrap option,
-.speed option {
+.speed option,
+.track-select option {
   background: #15131f;
   color: #eee;
 }
@@ -434,7 +436,8 @@
   font-size: 0.74rem;
 }
 .play-clock,
-.speed select {
+.speed select,
+.track-select select {
   font-size: 0.79rem;
   font-variant-numeric: tabular-nums;
   color: #eee;
@@ -447,8 +450,25 @@
 .control-spacer {
   flex: 1;
 }
-.speed {
+.speed,
+.track-select {
+  display: flex;
+  align-items: center;
   gap: 4px;
+}
+.track-select {
+  color: #d7cff0;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+.track-select:hover {
+  background: #ffffff18;
+}
+.track-select select {
+  max-width: 118px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 3px 0;
 }
 .speed select {
   padding: 3px;
@@ -867,8 +887,12 @@
     width: 33px;
   }
   .speed select,
+  .track-select select,
   .play-clock {
     font-size: 0.69rem;
+  }
+  .track-select select {
+    max-width: 70px;
   }
   .center-play {
     width: 44px;

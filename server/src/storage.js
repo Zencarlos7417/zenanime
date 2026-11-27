@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
-import { commit, uploadFile } from "@huggingface/hub";
-import { images, videos } from "./paths.js";
+import { commit } from "@huggingface/hub";
+import { audioDir, images, subtitlesDir, videos } from "./paths.js";
 import { discard, fail } from "./files.js";
 
 const hfRepoName = (process.env.HF_DATASET_REPO || "").trim();
@@ -18,18 +18,43 @@ if ((hfRepoName && !hfToken) || (!hfRepoName && hfToken)) {
 export const useHfStorage = Boolean(hfRepoName && hfToken);
 const hfRepo = { type: "dataset", name: hfRepoName };
 
-const videoTypes = {
+const MEDIA_TYPES = {
   ".mp4": "video/mp4",
   ".webm": "video/webm",
   ".mkv": "video/x-matroska",
+  ".m4a": "audio/mp4",
 };
 
-const imageTypes = {
+const IMAGE_TYPES = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
   ".webp": "image/webp",
 };
+
+function mediaLocation(item) {
+  if (!item) return null;
+  if (item.kind === "image" && item.url?.startsWith("/uploads/images/")) {
+    const name = path.basename(item.url);
+    return { repoPath: "images/" + name, localPath: path.join(images, name) };
+  }
+  if (item.kind === "video" && item.ep && !item.ep.demo) {
+    const name = path.basename(item.ep.file);
+    return { repoPath: "videos/" + name, localPath: path.join(videos, name) };
+  }
+  if (item.kind === "audio" && item.file) {
+    const name = path.basename(item.file);
+    return { repoPath: "audio/" + name, localPath: path.join(audioDir, name) };
+  }
+  if (item.kind === "subtitle" && item.file) {
+    const name = path.basename(item.file);
+    return {
+      repoPath: "subtitles/" + name,
+      localPath: path.join(subtitlesDir, name),
+    };
+  }
+  return null;
+}
 
 async function fetchHfResolve(repoPath, { method = "GET", range } = {}) {
   let url = `https://huggingface.co/datasets/${hfRepoName}/resolve/main/${repoPath}`;
@@ -66,65 +91,41 @@ function pipeWebStream(upstream, res, next) {
   readable.pipe(res);
 }
 
-export async function saveImage(file) {
-  if (!useHfStorage) return "/uploads/images/" + file.filename;
-  const repoPath = "images/" + file.filename;
+export async function persistMediaFiles(items, title = "Upload media") {
+  const locations = items.map(mediaLocation).filter(Boolean);
+  if (!useHfStorage || !locations.length) return;
   try {
-    await uploadFile({
+    await commit({
       repo: hfRepo,
       accessToken: hfToken,
-      file: { path: repoPath, content: pathToFileURL(file.path) },
-      commitTitle: "Upload image " + file.filename,
+      title,
+      operations: locations.map(({ repoPath, localPath }) => ({
+        operation: "addOrUpdate",
+        path: repoPath,
+        content: pathToFileURL(localPath),
+      })),
     });
-    return "/uploads/images/" + file.filename;
   } finally {
-    discard(file.path);
-  }
-}
-
-export async function saveVideo(filename) {
-  const localPath = path.join(videos, path.basename(filename));
-  if (!useHfStorage) return path.basename(filename);
-  const repoPath = "videos/" + path.basename(filename);
-  try {
-    await uploadFile({
-      repo: hfRepo,
-      accessToken: hfToken,
-      file: { path: repoPath, content: pathToFileURL(localPath) },
-      commitTitle: "Upload episode " + path.basename(filename),
-    });
-    return path.basename(filename);
-  } finally {
-    discard(localPath);
+    locations.forEach(({ localPath }) => discard(localPath));
   }
 }
 
 export async function removeMedia(entries) {
-  const localTargets = [];
-  const hfOps = [];
-  for (const item of entries) {
-    if (!item) continue;
-    if (item.kind === "image" && item.url?.startsWith("/uploads/images/")) {
-      const name = path.basename(item.url);
-      localTargets.push(path.join(images, name));
-      hfOps.push({ operation: "delete", path: "images/" + name });
-    } else if (item.kind === "video" && item.ep && !item.ep.demo) {
-      const name = path.basename(item.ep.file);
-      localTargets.push(path.join(videos, name));
-      hfOps.push({ operation: "delete", path: "videos/" + name });
-    }
-  }
+  const locations = entries.map(mediaLocation).filter(Boolean);
+  if (!locations.length) return;
   if (!useHfStorage) {
-    localTargets.forEach(discard);
+    locations.forEach(({ localPath }) => discard(localPath));
     return;
   }
-  if (!hfOps.length) return;
   try {
     await commit({
       repo: hfRepo,
       accessToken: hfToken,
       title: "Remove media",
-      operations: hfOps,
+      operations: locations.map(({ repoPath }) => ({
+        operation: "delete",
+        path: repoPath,
+      })),
     });
   } catch (err) {
     console.warn("No se pudo eliminar un archivo en Hugging Face:", err.message);
@@ -135,7 +136,7 @@ export async function serveHfImage(req, res, next) {
   try {
     const name = path.basename(req.params.name || "");
     const ext = path.extname(name).toLowerCase();
-    if (!name || !imageTypes[ext]) return res.sendStatus(404);
+    if (!name || !IMAGE_TYPES[ext]) return res.sendStatus(404);
     const upstream = await fetchHfResolve("images/" + name, {
       method: req.method === "HEAD" ? "HEAD" : "GET",
     });
@@ -144,7 +145,7 @@ export async function serveHfImage(req, res, next) {
       throw fail("No se pudo cargar la imagen desde almacenamiento.", 502);
     const length = upstream.headers.get("content-length");
     res.set({
-      "Content-Type": upstream.headers.get("content-type") || imageTypes[ext],
+      "Content-Type": upstream.headers.get("content-type") || IMAGE_TYPES[ext],
       "Cache-Control": "public, max-age=31536000, immutable",
       ...(length ? { "Content-Length": length } : {}),
     });
@@ -155,12 +156,11 @@ export async function serveHfImage(req, res, next) {
   }
 }
 
-export async function streamHfVideo(filename, req, res, next) {
-  const name = path.basename(filename);
-  const ext = path.extname(name).toLowerCase();
+export async function streamHfMedia(repoPath, req, res, next) {
+  const ext = path.extname(repoPath).toLowerCase();
   const method = req.method === "HEAD" ? "HEAD" : "GET";
   const initial = await fetch(
-    `https://huggingface.co/datasets/${hfRepoName}/resolve/main/videos/${name}`,
+    `https://huggingface.co/datasets/${hfRepoName}/resolve/main/${repoPath}`,
     {
       method,
       headers: {
@@ -181,21 +181,21 @@ export async function streamHfVideo(filename, req, res, next) {
     }
   }
   const upstream = [301, 302, 303, 307, 308].includes(initial.status)
-    ? await fetchHfResolve("videos/" + name, { method, range: req.headers.range })
+    ? await fetchHfResolve(repoPath, { method, range: req.headers.range })
     : initial;
   if (upstream.status === 404)
-    throw fail("El archivo de video no está disponible.", 404);
+    throw fail("El archivo multimedia no está disponible.", 404);
   if (upstream.status === 416) {
     const contentRange = upstream.headers.get("content-range");
     if (contentRange) res.set("Content-Range", contentRange);
     return res.status(416).end();
   }
   if (!upstream.ok)
-    throw fail("No se pudo reproducir el video desde almacenamiento.", 502);
+    throw fail("No se pudo reproducir el archivo desde almacenamiento.", 502);
   res.status(upstream.status);
   res.set({
     "Accept-Ranges": "bytes",
-    "Content-Type": videoTypes[ext] || "video/mp4",
+    "Content-Type": MEDIA_TYPES[ext] || "application/octet-stream",
     "Cache-Control": "private, no-cache",
   });
   const length = upstream.headers.get("content-length");
@@ -206,20 +206,17 @@ export async function streamHfVideo(filename, req, res, next) {
   pipeWebStream(upstream, res, next);
 }
 
-export function streamLocalVideo(ep, req, res, next, dirs) {
-  const file = path.join(
-    ep.demo ? dirs.samples : dirs.videos,
-    path.basename(ep.file),
-  );
+export function streamLocalMedia(file, req, res, next) {
   let size;
   try {
     size = fs.statSync(file).size;
   } catch {
-    throw fail("El archivo de video no está disponible.", 404);
+    throw fail("El archivo multimedia no está disponible.", 404);
   }
+  const ext = path.extname(file).toLowerCase();
   res.set({
     "Accept-Ranges": "bytes",
-    "Content-Type": videoTypes[path.extname(file)],
+    "Content-Type": MEDIA_TYPES[ext] || "application/octet-stream",
     "Cache-Control": "private, no-cache",
   });
   let range;
@@ -252,6 +249,47 @@ export function streamLocalVideo(ep, req, res, next, dirs) {
   } else res.set("Content-Length", String(size));
   if (req.method === "HEAD") return res.end();
   const readable = fs.createReadStream(file, range || {});
+  readable.on("error", (err) =>
+    res.headersSent ? res.destroy(err) : next(err),
+  );
+  res.on("close", () => readable.destroy());
+  readable.pipe(res);
+}
+
+export async function serveSubtitleFile(filename, req, res, next) {
+  const name = path.basename(filename);
+  if (useHfStorage) {
+    const upstream = await fetchHfResolve("subtitles/" + name, {
+      method: req.method === "HEAD" ? "HEAD" : "GET",
+    });
+    if (upstream.status === 404)
+      throw fail("El subtítulo no está disponible.", 404);
+    if (!upstream.ok)
+      throw fail("No se pudo cargar el subtítulo desde almacenamiento.", 502);
+    const length = upstream.headers.get("content-length");
+    res.set({
+      "Content-Type": "text/vtt; charset=utf-8",
+      "Cache-Control": "public, max-age=31536000, immutable",
+      ...(length ? { "Content-Length": length } : {}),
+    });
+    if (req.method === "HEAD") return res.end();
+    pipeWebStream(upstream, res, next);
+    return;
+  }
+  const file = path.join(subtitlesDir, name);
+  let size;
+  try {
+    size = fs.statSync(file).size;
+  } catch {
+    throw fail("El subtítulo no está disponible.", 404);
+  }
+  res.set({
+    "Content-Type": "text/vtt; charset=utf-8",
+    "Content-Length": String(size),
+    "Cache-Control": "public, max-age=31536000, immutable",
+  });
+  if (req.method === "HEAD") return res.end();
+  const readable = fs.createReadStream(file);
   readable.on("error", (err) =>
     res.headersSent ? res.destroy(err) : next(err),
   );

@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { prepareAudio } from "./audio.js";
+import { prepareMedia } from "./audio.js";
 import { execute, listAnime, queryAll, queryOne, runBatch } from "./db.js";
 import { requireAdmin } from "./auth.js";
 import {
@@ -9,7 +9,7 @@ import {
   receiveVideo,
   verifyHeader,
 } from "./files.js";
-import { removeMedia, saveImage, saveVideo } from "./storage.js";
+import { persistMediaFiles, removeMedia } from "./storage.js";
 
 export const library = Router();
 
@@ -36,6 +36,16 @@ async function getEpisode(id) {
   const ep = await queryOne("SELECT * FROM episodes WHERE id=?", [id]);
   if (!ep) throw fail("Episodio no encontrado.", 404);
   return ep;
+}
+
+function episodeMediaEntries(ep, audioRows, subRows) {
+  return [
+    { kind: "video", ep },
+    ...audioRows
+      .filter((t) => t.file)
+      .map((t) => ({ kind: "audio", file: t.file })),
+    ...subRows.map((s) => ({ kind: "subtitle", file: s.file })),
+  ];
 }
 
 library.get("/anime", async (_req, res) => res.json(await listAnime()));
@@ -71,19 +81,21 @@ async function saveAnime(req, res) {
         ? old?.featured || Date.now()
         : 0;
 
-  let cover = old?.cover || "";
-  let banner = old?.banner || "";
-  const uploaded = [];
+  const cover = coverFile
+    ? "/uploads/images/" + coverFile.filename
+    : old.cover;
+  const banner = bannerFile
+    ? "/uploads/images/" + bannerFile.filename
+    : old.banner;
+  const uploaded = [
+    coverFile ? { kind: "image", url: cover } : null,
+    bannerFile ? { kind: "image", url: banner } : null,
+  ].filter(Boolean);
+
+  await persistMediaFiles(uploaded, "Upload artwork");
+
   let id = old?.id;
   try {
-    if (coverFile) {
-      cover = await saveImage(coverFile);
-      uploaded.push({ kind: "image", url: cover });
-    }
-    if (bannerFile) {
-      banner = await saveImage(bannerFile);
-      uploaded.push({ kind: "image", url: banner });
-    }
     const fields = [
       title,
       synopsis,
@@ -127,12 +139,34 @@ library.delete("/anime/:id", requireAdmin, async (req, res) => {
   const episodes = await queryAll("SELECT * FROM episodes WHERE anime_id=?", [
     a.id,
   ]);
+  const epIds = episodes.map((ep) => ep.id);
+  let audioRows = [];
+  let subRows = [];
+  if (epIds.length) {
+    const marks = epIds.map(() => "?").join(",");
+    audioRows = await queryAll(
+      `SELECT file FROM audio_tracks WHERE episode_id IN (${marks})`,
+      epIds,
+    );
+    subRows = await queryAll(
+      `SELECT file FROM subtitles WHERE episode_id IN (${marks})`,
+      epIds,
+    );
+  }
   await runBatch([
+    ...epIds.flatMap((epId) => [
+      { sql: "DELETE FROM audio_tracks WHERE episode_id=?", args: [epId] },
+      { sql: "DELETE FROM subtitles WHERE episode_id=?", args: [epId] },
+    ]),
     { sql: "DELETE FROM episodes WHERE anime_id=?", args: [a.id] },
     { sql: "DELETE FROM anime WHERE id=?", args: [a.id] },
   ]);
   await removeMedia([
     ...episodes.map((ep) => ({ kind: "video", ep })),
+    ...audioRows
+      .filter((t) => t.file)
+      .map((t) => ({ kind: "audio", file: t.file })),
+    ...subRows.map((s) => ({ kind: "subtitle", file: s.file })),
     { kind: "image", url: a.cover },
     { kind: "image", url: a.banner },
   ]);
@@ -157,39 +191,82 @@ async function saveEpisode(req, res) {
   verifyHeader(req.file);
   if (!old && !req.file) throw fail("Selecciona un video.");
 
-  let file = old?.file || "";
+  let media = null;
+  let uploaded = [];
   if (req.file) {
-    const prepared = await prepareAudio(req.file);
-    if (prepared !== req.file.filename) discard(req.file.path);
-    file = await saveVideo(prepared);
+    media = await prepareMedia(req.file);
+    if (media.file !== req.file.filename) discard(req.file.path);
+    uploaded = [
+      { kind: "video", ep: { file: media.file, demo: 0 } },
+      ...media.audioTracks
+        .filter((t) => t.file)
+        .map((t) => ({ kind: "audio", file: t.file })),
+      ...media.subtitles.map((s) => ({ kind: "subtitle", file: s.file })),
+    ];
+    await persistMediaFiles(uploaded, "Upload episode media");
+  }
+
+  let oldMedia = [];
+  if (old && req.file) {
+    const [oldAudio, oldSubs] = await Promise.all([
+      queryAll("SELECT file FROM audio_tracks WHERE episode_id=?", [old.id]),
+      queryAll("SELECT file FROM subtitles WHERE episode_id=?", [old.id]),
+    ]);
+    oldMedia = episodeMediaEntries(old, oldAudio, oldSubs);
   }
 
   let id = old?.id;
   try {
     if (old) {
+      const nextFile = media ? media.file : old.file;
       const changed = await execute(
         "UPDATE episodes SET title=?,number=?,file=?,demo=? WHERE id=? AND file=?",
-        [name, n, file, req.file ? 0 : old.demo, id, old.file],
+        [name, n, nextFile, req.file ? 0 : old.demo, id, old.file],
       );
       if (!changed.changes)
         throw fail(
           "El episodio cambió durante el procesamiento. Inténtalo de nuevo.",
           409,
         );
+      if (media) {
+        await runBatch([
+          { sql: "DELETE FROM audio_tracks WHERE episode_id=?", args: [id] },
+          { sql: "DELETE FROM subtitles WHERE episode_id=?", args: [id] },
+          ...media.audioTracks.map((t) => ({
+            sql: "INSERT INTO audio_tracks(episode_id,idx,lang,title,file,is_primary) VALUES (?,?,?,?,?,?)",
+            args: [id, t.idx, t.lang, t.title, t.file, t.isPrimary ? 1 : 0],
+          })),
+          ...media.subtitles.map((s) => ({
+            sql: "INSERT INTO subtitles(episode_id,idx,lang,title,file) VALUES (?,?,?,?,?)",
+            args: [id, s.idx, s.lang, s.title, s.file],
+          })),
+        ]);
+      }
     } else {
       const info = await execute(
         "INSERT INTO episodes(anime_id,title,number,file,created) VALUES (?,?,?,?,?)",
-        [anime.id, name, n, file, Date.now()],
+        [anime.id, name, n, media.file, Date.now()],
       );
       id = info.lastInsertRowid;
+      if (media.audioTracks.length || media.subtitles.length) {
+        await runBatch([
+          ...media.audioTracks.map((t) => ({
+            sql: "INSERT INTO audio_tracks(episode_id,idx,lang,title,file,is_primary) VALUES (?,?,?,?,?,?)",
+            args: [id, t.idx, t.lang, t.title, t.file, t.isPrimary ? 1 : 0],
+          })),
+          ...media.subtitles.map((s) => ({
+            sql: "INSERT INTO subtitles(episode_id,idx,lang,title,file) VALUES (?,?,?,?,?)",
+            args: [id, s.idx, s.lang, s.title, s.file],
+          })),
+        ]);
+      }
     }
   } catch (error) {
-    if (req.file)
-      await removeMedia([{ kind: "video", ep: { file, demo: 0 } }]);
+    if (uploaded.length) await removeMedia(uploaded);
     throw error;
   }
 
-  if (old && req.file) await removeMedia([{ kind: "video", ep: old }]);
+  if (oldMedia.length) await removeMedia(oldMedia);
   res.status(old ? 200 : 201).json({ id: Number(id) });
 }
 
@@ -197,7 +274,15 @@ library.post("/anime/:id/episodes", requireAdmin, receiveVideo, saveEpisode);
 library.put("/episodes/:episodeId", requireAdmin, receiveVideo, saveEpisode);
 library.delete("/episodes/:episodeId", requireAdmin, async (req, res) => {
   const ep = await getEpisode(req.params.episodeId);
-  await execute("DELETE FROM episodes WHERE id=?", [ep.id]);
-  await removeMedia([{ kind: "video", ep }]);
+  const [audioRows, subRows] = await Promise.all([
+    queryAll("SELECT file FROM audio_tracks WHERE episode_id=?", [ep.id]),
+    queryAll("SELECT file FROM subtitles WHERE episode_id=?", [ep.id]),
+  ]);
+  await runBatch([
+    { sql: "DELETE FROM audio_tracks WHERE episode_id=?", args: [ep.id] },
+    { sql: "DELETE FROM subtitles WHERE episode_id=?", args: [ep.id] },
+    { sql: "DELETE FROM episodes WHERE id=?", args: [ep.id] },
+  ]);
+  await removeMedia(episodeMediaEntries(ep, audioRows, subRows));
   res.sendStatus(204);
 });
