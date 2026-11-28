@@ -52,6 +52,8 @@ export default function Player({
     preview = useRef(null);
   const initial = useRef(progress[ep.id]),
     lastSave = useRef(0),
+    lastSyncAt = useRef(0),
+    pausedForAudio = useRef(false),
     attempt = useRef(false);
   const [time, setTime] = useState(0),
     [duration, setDuration] = useState(0),
@@ -69,17 +71,22 @@ export default function Player({
 
   const [audioId, setAudioId] = useState(() => {
     if (!audioTracks.length) return "";
-    const pref = readPrefs().audioLang;
-    const matched = pref && audioTracks.find((t) => t.lang === pref);
+    const prefs = readPrefs();
+    const matched =
+      (prefs.audioTitle &&
+        audioTracks.find((t) => t.title === prefs.audioTitle)) ||
+      (prefs.audioLang && audioTracks.find((t) => t.lang === prefs.audioLang));
     const primary = audioTracks.find((t) => t.is_primary) || audioTracks[0];
     return String((matched || primary).id);
   });
 
   const [subId, setSubId] = useState(() => {
     if (!subtitles.length) return "";
-    const pref = readPrefs().subLang;
-    if (!pref || pref === "off") return "";
-    const matched = subtitles.find((s) => s.lang === pref);
+    const prefs = readPrefs();
+    if (!prefs.subLang || prefs.subLang === "off") return "";
+    const matched =
+      (prefs.subTitle && subtitles.find((s) => s.title === prefs.subTitle)) ||
+      subtitles.find((s) => s.lang === prefs.subLang);
     return matched ? String(matched.id) : "";
   });
 
@@ -105,34 +112,67 @@ export default function Player({
   }, [syncSubtitles]);
 
   useEffect(() => {
+    if (video.current) video.current.volume = volume;
+    if (altAudio.current) altAudio.current.volume = volume;
+  }, [volume]);
+
+  useEffect(() => {
+    if (video.current) video.current.playbackRate = rate;
+    if (altAudio.current) altAudio.current.playbackRate = rate;
+  }, [rate]);
+
+  useEffect(() => {
     const v = video.current;
     const au = altAudio.current;
     if (!v) return;
     v.muted = usingAltAudio;
-    v.volume = volume;
     if (!usingAltAudio) {
+      pausedForAudio.current = false;
       au?.pause();
       return;
     }
     if (!au) return;
     au.volume = volume;
     au.playbackRate = rate;
-    if (Number.isFinite(v.currentTime)) au.currentTime = v.currentTime;
+    if (Number.isFinite(v.currentTime) && au.readyState >= 1) {
+      const cap = au.duration ? Math.min(v.currentTime, au.duration) : v.currentTime;
+      if (Math.abs(au.currentTime - cap) > 0.35) {
+        lastSyncAt.current = performance.now();
+        au.currentTime = cap;
+      }
+    }
     if (!v.paused) au.play().catch(() => {});
-  }, [usingAltAudio, audioId, volume, rate]);
+    // Only re-align audio position when switching tracks, never on volume/speed sliders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usingAltAudio, audioId]);
 
   const play = () => {
     const v = video.current;
     if (!v) return;
-    if (v.paused) v.play().catch(() => {});
-    else v.pause();
+    if (v.paused) {
+      pausedForAudio.current = false;
+      v.play().catch(() => {});
+      if (usingAltAudio && altAudio.current) {
+        altAudio.current.play().catch(() => {});
+      }
+    } else {
+      pausedForAudio.current = false;
+      v.pause();
+      altAudio.current?.pause();
+    }
   };
   const seek = (seconds) => {
     const v = video.current;
     if (v && Number.isFinite(v.duration)) {
       const target = Math.max(0, Math.min(v.duration, seconds));
       v.currentTime = target;
-      if (altAudio.current && usingAltAudio) altAudio.current.currentTime = target;
+      if (altAudio.current && usingAltAudio) {
+        lastSyncAt.current = performance.now();
+        altAudio.current.playbackRate = rate;
+        altAudio.current.currentTime = altAudio.current.duration
+          ? Math.min(target, altAudio.current.duration)
+          : target;
+      }
     }
   };
   const fullscreen = () => {
@@ -233,34 +273,69 @@ export default function Player({
         }}
         onSeeked={(e) => {
           const v = e.currentTarget;
-          if (altAudio.current && usingAltAudio)
-            altAudio.current.currentTime = v.currentTime;
+          const au = altAudio.current;
+          if (au && usingAltAudio && au.readyState >= 1) {
+            const target = au.duration
+              ? Math.min(v.currentTime, au.duration)
+              : v.currentTime;
+            if (Math.abs(au.currentTime - target) > 0.2) {
+              lastSyncAt.current = performance.now();
+              au.playbackRate = rate;
+              au.currentTime = target;
+            }
+          }
           setEnded(v.ended);
           saveCurrent(v, true);
         }}
         onTimeUpdate={(e) => {
           const v = e.currentTarget;
+          const au = altAudio.current;
           if (
-            altAudio.current &&
             usingAltAudio &&
-            Math.abs(altAudio.current.currentTime - v.currentTime) > 0.25
+            au &&
+            !v.paused &&
+            !au.paused &&
+            !au.seeking &&
+            !au.ended &&
+            au.readyState >= 2
           ) {
-            altAudio.current.currentTime = v.currentTime;
+            const cap = au.duration ? au.duration - 0.15 : Infinity;
+            if (v.currentTime < cap) {
+              const drift = v.currentTime - au.currentTime;
+              const absDrift = Math.abs(drift);
+              if (absDrift > 1.0) {
+                if (performance.now() - lastSyncAt.current > 2500) {
+                  lastSyncAt.current = performance.now();
+                  au.playbackRate = rate;
+                  au.currentTime = v.currentTime;
+                }
+              } else if (absDrift > 0.12) {
+                au.playbackRate = rate * (drift > 0 ? 1.05 : 0.95);
+              } else if (au.playbackRate !== rate) {
+                au.playbackRate = rate;
+              }
+            }
           }
           setTime(v.currentTime);
           saveCurrent(v);
         }}
         onPlay={() => {
+          pausedForAudio.current = false;
           setPlaying(true);
           setEnded(false);
-          if (altAudio.current && usingAltAudio) {
-            altAudio.current.currentTime = video.current.currentTime;
-            altAudio.current.play().catch(() => {});
+          const au = altAudio.current;
+          if (au && usingAltAudio) {
+            if (au.readyState >= 1 && Math.abs(au.currentTime - video.current.currentTime) > 0.4) {
+              lastSyncAt.current = performance.now();
+              au.currentTime = video.current.currentTime;
+            }
+            au.playbackRate = rate;
+            au.play().catch(() => {});
           }
         }}
         onPause={(e) => {
-          setPlaying(false);
           altAudio.current?.pause();
+          if (!pausedForAudio.current) setPlaying(false);
           saveCurrent(e.currentTarget, true);
         }}
         onWaiting={() => {
@@ -270,12 +345,14 @@ export default function Player({
         onCanPlay={() => setLoading(false)}
         onPlaying={() => {
           setLoading(false);
-          if (altAudio.current && usingAltAudio && !video.current.paused) {
-            altAudio.current.currentTime = video.current.currentTime;
-            altAudio.current.play().catch(() => {});
+          const au = altAudio.current;
+          if (au && usingAltAudio && !video.current.paused && au.paused) {
+            au.playbackRate = rate;
+            au.play().catch(() => {});
           }
         }}
         onEnded={(e) => {
+          pausedForAudio.current = false;
           setEnded(true);
           altAudio.current?.pause();
           saveCurrent(e.currentTarget, true);
@@ -299,6 +376,7 @@ export default function Player({
       </video>
       {usingAltAudio && (
         <audio
+          key={selectedAudio.id}
           ref={altAudio}
           src={"/api/audio/" + selectedAudio.id}
           preload="auto"
@@ -307,8 +385,27 @@ export default function Player({
             au.volume = volume;
             au.playbackRate = rate;
             if (video.current) {
-              au.currentTime = video.current.currentTime;
+              const target = au.duration
+                ? Math.min(video.current.currentTime, au.duration)
+                : video.current.currentTime;
+              lastSyncAt.current = performance.now();
+              au.currentTime = target;
               if (!video.current.paused) au.play().catch(() => {});
+            }
+          }}
+          onWaiting={() => {
+            const v = video.current;
+            if (v && !v.paused && !v.ended) {
+              pausedForAudio.current = true;
+              setLoading(true);
+              v.pause();
+            }
+          }}
+          onCanPlay={() => {
+            if (pausedForAudio.current && video.current) {
+              pausedForAudio.current = false;
+              setLoading(false);
+              video.current.play().catch(() => {});
             }
           }}
         />
@@ -433,7 +530,11 @@ export default function Player({
                   const id = e.target.value;
                   const chosen = audioTracks.find((t) => String(t.id) === id);
                   setAudioId(id);
-                  if (chosen?.lang) savePrefs({ audioLang: chosen.lang });
+                  if (chosen)
+                    savePrefs({
+                      audioLang: chosen.lang || "",
+                      audioTitle: chosen.title || "",
+                    });
                 }}
               >
                 {audioTracks.map((t) => (
@@ -455,7 +556,10 @@ export default function Player({
                   const id = e.target.value;
                   const chosen = subtitles.find((s) => String(s.id) === id);
                   setSubId(id);
-                  savePrefs({ subLang: chosen ? chosen.lang : "off" });
+                  savePrefs({
+                    subLang: chosen ? chosen.lang || "on" : "off",
+                    subTitle: chosen ? chosen.title || "" : "",
+                  });
                 }}
               >
                 <option value="">Sin subtítulos</option>

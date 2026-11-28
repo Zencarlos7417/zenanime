@@ -147,8 +147,12 @@ export async function prepareMedia(file) {
     if (primary) {
       args.push("-map", "0:" + primary.index);
       args.push(
+        "-dn",
+        "-sn",
         "-c:v",
         video.codec_name === "h264" ? "copy" : "libx264",
+        "-af",
+        "aresample=async=1:first_pts=0",
         "-c:a",
         "aac",
         "-ac",
@@ -157,7 +161,13 @@ export async function prepareMedia(file) {
         "192k",
       );
     } else {
-      args.push("-c:v", video.codec_name === "h264" ? "copy" : "libx264", "-an");
+      args.push(
+        "-dn",
+        "-sn",
+        "-c:v",
+        video.codec_name === "h264" ? "copy" : "libx264",
+        "-an",
+      );
     }
     args.push("-movflags", "+faststart", mainPath);
   }
@@ -173,6 +183,10 @@ export async function prepareMedia(file) {
         "-map",
         "0:" + s.index,
         "-vn",
+        "-dn",
+        "-sn",
+        "-af",
+        "aresample=async=1:first_pts=0",
         "-c:a",
         "aac",
         "-ac",
