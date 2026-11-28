@@ -53,6 +53,8 @@ export default function Player({
   const initial = useRef(progress[ep.id]),
     lastSave = useRef(0),
     lastSyncAt = useRef(0),
+    waitTimer = useRef(null),
+    audioWaitTimer = useRef(null),
     pausedForAudio = useRef(false),
     attempt = useRef(false);
   const [time, setTime] = useState(0),
@@ -251,6 +253,8 @@ export default function Player({
     window.addEventListener("pagehide", save);
     return () => {
       save();
+      clearTimeout(waitTimer.current);
+      clearTimeout(audioWaitTimer.current);
       document.removeEventListener("fullscreenchange", onFull);
       window.removeEventListener("keydown", keys);
       window.removeEventListener("pagehide", save);
@@ -330,8 +334,8 @@ export default function Player({
             const cap = au.duration ? au.duration - 0.2 : Infinity;
             if (
               v.currentTime < cap &&
-              Math.abs(v.currentTime - au.currentTime) > 0.35 &&
-              performance.now() - lastSyncAt.current > 4000
+              Math.abs(v.currentTime - au.currentTime) > 0.6 &&
+              performance.now() - lastSyncAt.current > 6000
             ) {
               lastSyncAt.current = performance.now();
               au.currentTime = v.currentTime;
@@ -371,16 +375,25 @@ export default function Player({
           }
         }}
         onPause={(e) => {
+          clearTimeout(waitTimer.current);
           altAudio.current?.pause();
           if (!pausedForAudio.current) setPlaying(false);
           saveCurrent(e.currentTarget, true);
         }}
         onWaiting={() => {
           setLoading(true);
-          altAudio.current?.pause();
+          clearTimeout(waitTimer.current);
+          waitTimer.current = setTimeout(() => {
+            const v = video.current;
+            if (v && v.readyState < 3 && !v.paused) altAudio.current?.pause();
+          }, 450);
         }}
-        onCanPlay={() => setLoading(false)}
+        onCanPlay={() => {
+          clearTimeout(waitTimer.current);
+          setLoading(false);
+        }}
         onPlaying={() => {
+          clearTimeout(waitTimer.current);
           setLoading(false);
           const au = altAudio.current;
           if (au && usingAltAudio && !video.current.paused && au.paused) {
@@ -431,15 +444,19 @@ export default function Player({
             }
           }}
           onWaiting={() => {
-            const v = video.current;
-            const au = altAudio.current;
-            if (v && au && au.readyState < 2 && !v.paused && !v.ended) {
-              pausedForAudio.current = true;
-              setLoading(true);
-              v.pause();
-            }
+            clearTimeout(audioWaitTimer.current);
+            audioWaitTimer.current = setTimeout(() => {
+              const v = video.current;
+              const au = altAudio.current;
+              if (v && au && au.readyState < 2 && !v.paused && !v.ended) {
+                pausedForAudio.current = true;
+                setLoading(true);
+                v.pause();
+              }
+            }, 350);
           }}
           onCanPlay={() => {
+            clearTimeout(audioWaitTimer.current);
             if (pausedForAudio.current && video.current) {
               const v = video.current;
               const au = altAudio.current;
