@@ -122,42 +122,6 @@ export default function Player({
   }, [rate]);
 
   useEffect(() => {
-    if (!playing || !usingAltAudio) return;
-    const id = setInterval(() => {
-      const v = video.current;
-      const au = altAudio.current;
-      if (
-        !v ||
-        !au ||
-        v.paused ||
-        au.paused ||
-        au.seeking ||
-        au.ended ||
-        au.readyState < 3
-      )
-        return;
-      const cap = au.duration ? au.duration - 0.15 : Infinity;
-      if (v.currentTime >= cap) return;
-      const drift = v.currentTime - au.currentTime;
-      const absDrift = Math.abs(drift);
-      if (absDrift > 0.45) {
-        if (performance.now() - lastSyncAt.current > 1200) {
-          lastSyncAt.current = performance.now();
-          au.playbackRate = rate;
-          au.currentTime = v.currentTime;
-        }
-      } else if (absDrift > 0.12) {
-        au.playbackRate = rate * (drift > 0 ? 1.12 : 0.88);
-      } else if (absDrift > 0.03) {
-        au.playbackRate = rate * (drift > 0 ? 1.04 : 0.96);
-      } else if (au.playbackRate !== rate) {
-        au.playbackRate = rate;
-      }
-    }, 120);
-    return () => clearInterval(id);
-  }, [playing, usingAltAudio, rate]);
-
-  useEffect(() => {
     const v = video.current;
     const au = altAudio.current;
     if (!v) return;
@@ -172,29 +136,57 @@ export default function Player({
     au.playbackRate = rate;
     if (Number.isFinite(v.currentTime) && au.readyState >= 1) {
       const cap = au.duration ? Math.min(v.currentTime, au.duration) : v.currentTime;
-      if (Math.abs(au.currentTime - cap) > 0.35) {
+      if (Math.abs(au.currentTime - cap) > 0.25) {
         lastSyncAt.current = performance.now();
         au.currentTime = cap;
       }
     }
-    if (!v.paused) au.play().catch(() => {});
+    if (!v.paused && au.readyState >= 3) au.play().catch(() => {});
     // Only re-align audio position when switching tracks, never on volume/speed sliders.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [usingAltAudio, audioId]);
 
   const play = () => {
     const v = video.current;
+    const au = altAudio.current;
     if (!v) return;
     if (v.paused) {
       pausedForAudio.current = false;
-      v.play().catch(() => {});
-      if (usingAltAudio && altAudio.current) {
-        altAudio.current.play().catch(() => {});
+      if (usingAltAudio && au) {
+        au.volume = volume;
+        au.playbackRate = rate;
+        if (au.readyState < 3) {
+          pausedForAudio.current = true;
+          setPlaying(true);
+          setLoading(true);
+          // Unlock iOS WebKit audio playback within the user gesture without playing early.
+          au.muted = true;
+          au.play()
+            .then(() => {
+              if (pausedForAudio.current) au.pause();
+              au.muted = false;
+            })
+            .catch(() => {
+              au.muted = false;
+            });
+          return;
+        }
+        if (Math.abs(au.currentTime - v.currentTime) > 0.05) {
+          lastSyncAt.current = performance.now();
+          au.currentTime = au.duration
+            ? Math.min(v.currentTime, au.duration)
+            : v.currentTime;
+        }
+        v.play().catch(() => {});
+        au.play().catch(() => {});
+        return;
       }
+      v.play().catch(() => {});
     } else {
       pausedForAudio.current = false;
+      setPlaying(false);
       v.pause();
-      altAudio.current?.pause();
+      au?.pause();
     }
   };
   const seek = (seconds) => {
@@ -325,6 +317,26 @@ export default function Player({
         }}
         onTimeUpdate={(e) => {
           const v = e.currentTarget;
+          const au = altAudio.current;
+          if (
+            usingAltAudio &&
+            au &&
+            !v.paused &&
+            !au.paused &&
+            !au.seeking &&
+            !au.ended &&
+            au.readyState >= 3
+          ) {
+            const cap = au.duration ? au.duration - 0.2 : Infinity;
+            if (
+              v.currentTime < cap &&
+              Math.abs(v.currentTime - au.currentTime) > 0.35 &&
+              performance.now() - lastSyncAt.current > 4000
+            ) {
+              lastSyncAt.current = performance.now();
+              au.currentTime = v.currentTime;
+            }
+          }
           setTime(v.currentTime);
           saveCurrent(v);
         }}
@@ -420,7 +432,8 @@ export default function Player({
           }}
           onWaiting={() => {
             const v = video.current;
-            if (v && !v.paused && !v.ended) {
+            const au = altAudio.current;
+            if (v && au && au.readyState < 2 && !v.paused && !v.ended) {
               pausedForAudio.current = true;
               setLoading(true);
               v.pause();
@@ -432,14 +445,17 @@ export default function Player({
               const au = altAudio.current;
               pausedForAudio.current = false;
               setLoading(false);
-              if (au && Math.abs(au.currentTime - v.currentTime) > 0.05) {
-                lastSyncAt.current = performance.now();
-                au.currentTime = au.duration
-                  ? Math.min(v.currentTime, au.duration)
-                  : v.currentTime;
+              if (au) {
+                au.muted = false;
+                if (Math.abs(au.currentTime - v.currentTime) > 0.05) {
+                  lastSyncAt.current = performance.now();
+                  au.currentTime = au.duration
+                    ? Math.min(v.currentTime, au.duration)
+                    : v.currentTime;
+                }
+                au.play().catch(() => {});
               }
               v.play().catch(() => {});
-              au?.play().catch(() => {});
             }
           }}
         />
