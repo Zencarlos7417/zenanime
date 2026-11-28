@@ -122,6 +122,42 @@ export default function Player({
   }, [rate]);
 
   useEffect(() => {
+    if (!playing || !usingAltAudio) return;
+    const id = setInterval(() => {
+      const v = video.current;
+      const au = altAudio.current;
+      if (
+        !v ||
+        !au ||
+        v.paused ||
+        au.paused ||
+        au.seeking ||
+        au.ended ||
+        au.readyState < 3
+      )
+        return;
+      const cap = au.duration ? au.duration - 0.15 : Infinity;
+      if (v.currentTime >= cap) return;
+      const drift = v.currentTime - au.currentTime;
+      const absDrift = Math.abs(drift);
+      if (absDrift > 0.45) {
+        if (performance.now() - lastSyncAt.current > 1200) {
+          lastSyncAt.current = performance.now();
+          au.playbackRate = rate;
+          au.currentTime = v.currentTime;
+        }
+      } else if (absDrift > 0.12) {
+        au.playbackRate = rate * (drift > 0 ? 1.12 : 0.88);
+      } else if (absDrift > 0.03) {
+        au.playbackRate = rate * (drift > 0 ? 1.04 : 0.96);
+      } else if (au.playbackRate !== rate) {
+        au.playbackRate = rate;
+      }
+    }, 120);
+    return () => clearInterval(id);
+  }, [playing, usingAltAudio, rate]);
+
+  useEffect(() => {
     const v = video.current;
     const au = altAudio.current;
     if (!v) return;
@@ -289,33 +325,6 @@ export default function Player({
         }}
         onTimeUpdate={(e) => {
           const v = e.currentTarget;
-          const au = altAudio.current;
-          if (
-            usingAltAudio &&
-            au &&
-            !v.paused &&
-            !au.paused &&
-            !au.seeking &&
-            !au.ended &&
-            au.readyState >= 2
-          ) {
-            const cap = au.duration ? au.duration - 0.15 : Infinity;
-            if (v.currentTime < cap) {
-              const drift = v.currentTime - au.currentTime;
-              const absDrift = Math.abs(drift);
-              if (absDrift > 1.0) {
-                if (performance.now() - lastSyncAt.current > 2500) {
-                  lastSyncAt.current = performance.now();
-                  au.playbackRate = rate;
-                  au.currentTime = v.currentTime;
-                }
-              } else if (absDrift > 0.12) {
-                au.playbackRate = rate * (drift > 0 ? 1.05 : 0.95);
-              } else if (au.playbackRate !== rate) {
-                au.playbackRate = rate;
-              }
-            }
-          }
           setTime(v.currentTime);
           saveCurrent(v);
         }}
@@ -323,11 +332,27 @@ export default function Player({
           pausedForAudio.current = false;
           setPlaying(true);
           setEnded(false);
+          const v = video.current;
           const au = altAudio.current;
           if (au && usingAltAudio) {
-            if (au.readyState >= 1 && Math.abs(au.currentTime - video.current.currentTime) > 0.4) {
+            if (au.readyState < 3) {
+              pausedForAudio.current = true;
+              setLoading(true);
+              v.pause();
+              if (au.readyState >= 1) {
+                lastSyncAt.current = performance.now();
+                au.currentTime = au.duration
+                  ? Math.min(v.currentTime, au.duration)
+                  : v.currentTime;
+              }
+              au.play().catch(() => {});
+              return;
+            }
+            if (Math.abs(au.currentTime - v.currentTime) > 0.06) {
               lastSyncAt.current = performance.now();
-              au.currentTime = video.current.currentTime;
+              au.currentTime = au.duration
+                ? Math.min(v.currentTime, au.duration)
+                : v.currentTime;
             }
             au.playbackRate = rate;
             au.play().catch(() => {});
@@ -403,9 +428,18 @@ export default function Player({
           }}
           onCanPlay={() => {
             if (pausedForAudio.current && video.current) {
+              const v = video.current;
+              const au = altAudio.current;
               pausedForAudio.current = false;
               setLoading(false);
-              video.current.play().catch(() => {});
+              if (au && Math.abs(au.currentTime - v.currentTime) > 0.05) {
+                lastSyncAt.current = performance.now();
+                au.currentTime = au.duration
+                  ? Math.min(v.currentTime, au.duration)
+                  : v.currentTime;
+              }
+              v.play().catch(() => {});
+              au?.play().catch(() => {});
             }
           }}
         />
